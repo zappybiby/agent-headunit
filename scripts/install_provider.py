@@ -45,7 +45,10 @@ def package_files():
             files["windows/assets.json"] = lock.read_bytes()
     else:
         from build_touch import build_touch_helper
+        from build_upstream import build_upstream
         files["backend/" + touch_jar] = build_touch_helper(backend / "android" / "ProjectedTouch.java")
+        version = json.loads(files["package.json"])["devDependencies"]["agent-device"]
+        files["runtime/helpers.mjs"] = build_upstream(version)
     return files
 
 

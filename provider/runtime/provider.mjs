@@ -146,12 +146,17 @@ function phoneOperations(android, androidTools, request, phoneDevice, nativeFact
   async function resolveSettingPackage(target, setting) {
     const { signal } = request.scope;
     signal.throwIfAborted();
-    const userId = setting === "permission" ? await upstream.readAndroidCurrentUserId(phoneDevice) : undefined;
-    if (setting === "permission" && userId === undefined) {
-      throw pluginHost.createError("COMMAND_FAILED", "Could not determine the current Android user. No permission was changed.", {
-        deviceId: phoneDevice.id, dispatched: "no",
-        hint: "Check the projecting emulator is ready and reports its current Android user, then retry.",
-      });
+    let userId;
+    if (setting === "permission") {
+      const result = await upstream.runAndroidShell(phoneDevice, ["am", "get-current-user"], { allowFailure: true, signal });
+      const id = result.stdout.trim();
+      if (result.exitCode !== 0 || !/^\d+$/.test(id) || !Number.isSafeInteger(Number(id))) {
+        throw pluginHost.createError("COMMAND_FAILED", "Could not determine the current Android user. No permission was changed.", {
+          deviceId: phoneDevice.id, dispatched: "no",
+          hint: "Check the projecting emulator is ready and reports its current Android user, then retry.",
+        });
+      }
+      userId = Number(id);
     }
     signal.throwIfAborted();
     const resolved = await upstream.resolveAndroidApp(phoneDevice, target, { installedOnly: true, userId });
@@ -170,9 +175,8 @@ function phoneOperations(android, androidTools, request, phoneDevice, nativeFact
   if (sendTelephonyEvent && androidTools) {
     operations.sendTelephonyEvent = async (input) => {
       const service = input.action === "sms" ? "isms" : "phone";
-      const adb = upstream.deviceShellArgv("adb", "shell", ["service", "check", service]);
-      const result = await androidTools.runAdb(phoneDevice, adb,
-        { allowFailure: true, timeoutMs: 4000 }, request.scope.signal);
+      const result = await upstream.runAndroidShell(phoneDevice, ["service", "check", service],
+        { allowFailure: true, timeoutMs: 4000, signal: request.scope.signal });
       const status = result.stdout.trim();
       if (result.exitCode === 0 && status === `Service ${service}: not found`) {
         throw pluginHost.createError("UNSUPPORTED_OPERATION", "The projecting emulator's Android telephony service is unavailable.", {
@@ -310,7 +314,8 @@ function bindProjectionClose(close, call, bindPhone, createError) {
 }
 
 export async function directRuntime(webDriver, pluginHost, upstream, call, emulatorIds = new Set(), transports = new Map(), configuredPair) {
-  const runtime = await upstream.createCloudWebDriverRuntime({ ...webDriver, clientVersion: pluginHost.clientVersion });
+  const runtime = await upstream.createCloudWebDriverRuntime({ ...webDriver, clientVersion: pluginHost.clientVersion,
+    env: pluginHost.env, diagnostics: pluginHost.diagnostics });
   runtime.cloudArtifacts = {
     ...runtime.cloudArtifacts,
     daemonSessionArtifacts: (provider) => provider === webDriver.provider,
@@ -335,7 +340,7 @@ export async function directRuntime(webDriver, pluginHost, upstream, call, emula
         const windowsAudio = process.platform === "win32" && usesLocalAdb(host.hostEnvironment?.env) &&
           typeof upstream.createHostAudioProbeCaptureOperations === "function";
         const runAdbShell = (device, words, options, signal) =>
-          host.androidTools.runAdb(device, upstream.deviceShellArgv("adb", "shell", words), options, signal);
+          upstream.runAndroidShell(device, words, { ...options, signal });
         const projectingPhone = (serial, device, live) => ({ ...nativeDevice(serial, "Projecting Android phone"),
           kind: (live ? emulatorIds.has(device.id) : device.kind === "emulator") ? "emulator" : "device", booted: true });
         const selectedReceiver = (serial, device, live) => ({ ...nativeDevice(serial, "Open Headunit receiver"),

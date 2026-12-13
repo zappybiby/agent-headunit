@@ -1,4 +1,4 @@
-import { readFile, realpath } from 'node:fs/promises';
+import { readdir, readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -44,47 +44,52 @@ export async function findUpstreamRuntimeRoot() {
   }
 }
 
-export async function loadUpstreamRuntime(root, host) {
-  const upstreamRoot = root ?? await findUpstreamRuntimeRoot();
-  if (!upstreamRoot) return;
-
-  // Reuse the executing package's command scope and its device shell argument checks.
-  const chunk = (name) => import(pathToFileURL(path.join(upstreamRoot, 'dist', 'src', name)).href);
-  if (host) {
-    const { v: AppError } = await chunk('sdk-contracts.js');
-    if (typeof AppError !== 'function' || !(host.createError('COMMAND_FAILED', 'Headunit runtime identity') instanceof AppError)) {
-      return;
+// The CLI numbers its private chunks at build time. Use its own Android command scope
+// and snapshot evidence store so both sides of the plugin boundary share their state.
+async function loadHostRuntime(root) {
+  const directory = path.join(root, 'dist', 'src');
+  const files = (await readdir(directory)).filter((name) => name.endsWith('.js'));
+  const markers = {
+    adb: /\bimeRecoveryMarkers\s*:\s*\{/,
+    android: /\bas\s+createAndroidPlatformRuntime\b/,
+    mechanics: /\bas\s+runAndroidShell\b/,
+    evidence: /\bscreenReaderOrder\s*:\s*\(\s*\)\s*=>/,
+  };
+  const modules = {};
+  await Promise.all(files.map(async (file) => {
+    const filename = path.join(directory, file);
+    const source = await readFile(filename, 'utf8');
+    for (const [key, marker] of Object.entries(markers)) {
+      if (!marker.test(source)) continue;
+      if (modules[key]) throw new Error(`Ambiguous agent-device module for ${key}.`);
+      modules[key] = pathToFileURL(filename).href;
     }
+  }));
+  for (const key of Object.keys(markers)) {
+    if (!modules[key]) throw new Error(`Missing agent-device module for ${key}. Tested with ${upstreamVersion}.`);
   }
-  await chunk('platform-runtime-android-adb-host.js');
-  const [{ createCloudWebDriverRuntime }, { createAndroidPlatformRuntime }, { Y: deviceIdentity }, { runTreeAlertAction },
-    { parseWebDriverAndroidSnapshotNodes }, { n: acquireProviderKeyboard }, { i: attachScreenReaderOrder },
-    { t: attachReaderFacts }, { buildAndroidScreenReaderOrderEvidence: buildReaderEvidence },
-    { n: deviceShellArgv }, { r: resolveAndroidApp }, { t: readAndroidCurrentUserId, b: lowerAndroidTouchPlan },
-    { d: buildScrollGesturePlan, p: clipScrollViewportAboveKeyboard, y: scrollKeyboardOccludesSurfaceError },
-    { n: buildGesturePlan }, { t: scopeSnapshotNodes },
-    { a: createHostAudioProbeCaptureOperations },
-    { n: resolveManagedProcessIdentity, t: inspectManagedProcess, i: terminateManagedProcessSet }] = await Promise.all([
-    chunk('plugin.js'), chunk('runtime4.js'), chunk('sdk-device.js'), chunk('alert-tree-driver.js'),
-    chunk('webdriver-android-source.js'), chunk('tap-keyboard-occlusion.js'),
-    chunk('snapshot-private-evidence.js'), chunk('ui-hierarchy-node.js'), chunk('snapshot-screen-reader-order.js'),
-    chunk('device-shell.js'), chunk('app-deployment-resolution.js'), chunk('permission-grant-state.js'),
-    chunk('scroll-gesture.js'), chunk('gesture-plan.js'), chunk('snapshot-desktop-projection.js'),
-    chunk('src10.js'), chunk('platform-runtime-screen-recording-process-host.js'),
-  ]);
-  if ([createCloudWebDriverRuntime, createAndroidPlatformRuntime, deviceIdentity, runTreeAlertAction,
-    parseWebDriverAndroidSnapshotNodes, acquireProviderKeyboard, attachScreenReaderOrder,
-    attachReaderFacts, buildReaderEvidence, deviceShellArgv, resolveAndroidApp, readAndroidCurrentUserId,
-    lowerAndroidTouchPlan, buildScrollGesturePlan, clipScrollViewportAboveKeyboard,
-    scrollKeyboardOccludesSurfaceError, buildGesturePlan, scopeSnapshotNodes, createHostAudioProbeCaptureOperations,
-    resolveManagedProcessIdentity, inspectManagedProcess, terminateManagedProcessSet]
-    .some((value) => typeof value !== 'function')) {
-    throw new Error(`This agent-device installation has incompatible runtime exports. Tested with ${upstreamVersion}.`);
+  await import(modules.adb);
+  const { createAndroidPlatformRuntime } = await import(modules.android);
+  const { runAndroidShell, resolveAndroidApp, lowerAndroidTouchPlan } = await import(modules.mechanics);
+  const evidence = await import(modules.evidence);
+  const attachScreenReaderOrder = Object.values(evidence).find((fn) =>
+    typeof fn === 'function' && fn.length === 2 && markers.evidence.test(fn.toString()));
+  const host = { createAndroidPlatformRuntime, runAndroidShell, resolveAndroidApp, lowerAndroidTouchPlan, attachScreenReaderOrder };
+  for (const [name, value] of Object.entries(host)) {
+    if (typeof value !== 'function') throw new Error(`Missing agent-device export ${name}. Tested with ${upstreamVersion}.`);
   }
-  return Object.freeze({ createCloudWebDriverRuntime, createAndroidPlatformRuntime, deviceIdentity, runTreeAlertAction,
-    parseWebDriverAndroidSnapshotNodes, acquireProviderKeyboard, attachScreenReaderOrder, attachReaderFacts,
-    buildReaderEvidence, deviceShellArgv, resolveAndroidApp, readAndroidCurrentUserId, lowerAndroidTouchPlan,
-    buildScrollGesturePlan, clipScrollViewportAboveKeyboard, scrollKeyboardOccludesSurfaceError, buildGesturePlan,
-    scopeSnapshotNodes, createHostAudioProbeCaptureOperations, resolveManagedProcessIdentity, inspectManagedProcess,
-    terminateManagedProcessSet });
+  return host;
+}
+
+let runtime;
+
+export function loadUpstreamRuntime() {
+  return runtime ??= loadRuntime();
+}
+
+async function loadRuntime() {
+  const upstreamRoot = await findUpstreamRuntimeRoot();
+  if (!upstreamRoot) throw new Error('Start the headunit provider through agent-device.');
+  const [helpers, host] = await Promise.all([import('./helpers.mjs'), loadHostRuntime(upstreamRoot)]);
+  return Object.freeze({ ...helpers, ...host });
 }

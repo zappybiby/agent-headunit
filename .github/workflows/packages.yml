@@ -40,6 +40,10 @@ jobs:
           $version = $manifest.devDependencies.'agent-device'
           if ($env:CANDIDATE) { $version = $env:CANDIDATE }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid agent-device version.' }
+          if ($env:CANDIDATE) {
+            npm pkg set "devDependencies.agent-device=$version" --prefix provider
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           npm install --global "agent-device@$version"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((agent-device --version) -ne $version) { throw "Expected agent-device $version." }
@@ -75,9 +79,6 @@ jobs:
             "path=$($avd.FullName)" | Set-Content "$env:ANDROID_AVD_HOME/$name.ini"
             'abi.type=x86_64' | Set-Content "$avd/config.ini"
           }
-          $modules = (npm root --global)
-          node --input-type=module -e "import {pathToFileURL} from 'node:url'; const {loadUpstreamRuntime} = await import(pathToFileURL(process.argv[1])); await loadUpstreamRuntime(process.argv[2]);" "$modules/agent-headunit/runtime/upstream.mjs" "$modules/agent-device"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Set-Location (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/android-project")
           agent-headunit setup --data-dir "$env:RUNNER_TEMP/headunit-data" --phone-avd Pixel_Developer --receiver-avd Car_Tablet
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -88,6 +89,12 @@ jobs:
           agent-device disconnect
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           agent-device daemon stop
+      - name: Exercise a simulated projection with the packaged provider
+        env:
+          STOCK_VERSION: ${{ steps.stock.outputs.version }}
+        run: |
+          $env:NODE_PATH = npm root --global
+          node --test tests/packaged-session.mjs
       - uses: actions/upload-artifact@v7
         with:
           name: agent-headunit

@@ -5,6 +5,10 @@
   "repository": "github:zappybiby/agent-headunit",
   "description": "agent-headunit brings agent-device’s snapshots, selectors, and controls to the live Android Auto screen in Open Headunit.",
   "type": "module",
+  "agent-device": {
+    "apiVersion": 3,
+    "provider": "headunit"
+  },
   "exports": {
     ".": "./index.mjs",
     "./agent-device": "./index.mjs",
@@ -45,6 +49,6 @@
     "backend"
   ],
   "devDependencies": {
-    "agent-device": "0.21.46"
+    "agent-device": "0.22.4"
   }
 }

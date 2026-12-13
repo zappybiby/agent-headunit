@@ -2,7 +2,7 @@ import path from "node:path";
 import { rpcClient, sessionRpcClient } from "./runtime/rpc.mjs";
 import { startDriver } from "./projection/driver.mjs";
 import { directRuntime, projectionId } from "./runtime/provider.mjs";
-import { findUpstreamRuntimeRoot, loadUpstreamRuntime, upstreamVersion } from "./runtime/upstream.mjs";
+import { loadUpstreamRuntime } from "./runtime/upstream.mjs";
 import { claimProjectionPair } from "./session/pair-claim.mjs";
 import { metroPorts } from "./metro/runtime.mjs";
 import { createPairLifecycle, supportsPairLifecycle } from "./session/pair-lifecycle.mjs";
@@ -15,9 +15,8 @@ import { configuredPair } from "./session/configured-pair.mjs";
 
 const provider = "headunit";
 const service = "Open Headunit";
-const upstreamRoot = await findUpstreamRuntimeRoot();
 const cloudFields = [
-  "providerApp", "providerOsVersion", "providerDeviceType", "providerProject", "providerBuild",
+  "providerOsVersion", "providerDeviceType", "providerProject", "providerBuild",
   "providerSessionName", "providerDeviceOrientation", "providerGeoLocation", "providerTimezone",
   "providerAppiumVersion", "providerLanguage", "providerLocale", "providerNetworkProfile",
   "providerCustomNetwork", "providerNoResignApp", "providerNetworkLogs", "providerNetworkHosts",
@@ -27,7 +26,7 @@ const profileFields = {
   provider, label: service, fields: {
     ...Object.fromEntries(cloudFields.map((key) => [key, "refused"])),
     // Deferred allocation carries the first open target here. The driver activates it after allocation.
-    ...(upstreamRoot && { providerApp: "consumed" }),
+    providerApp: "consumed",
   },
 };
 const unsupported = [
@@ -92,14 +91,17 @@ export function managedPreparation({ deadline, signal: parent } = {}, host) {
 }
 
 export default function headunit(options = {}) {
+  return { apiVersion: 3, contributes: [headunitProvider(options)] };
+}
+
+function headunitProvider(options) {
   return {
-    apiVersion: 2, provider, credentials: { variables: [] },
+    kind: "provider", provider, credentials: { variables: [] },
     contactSheet: (input) => contactSheet({ ...input, python: options.python }),
     connection: {
       capabilities: {
         leaseKind: "direct-device-provider", requiresAppAttachment: false, requiresRemoteDaemon: false,
-        supportsArtifacts: false, supportsDeferredAppSelection: Boolean(upstreamRoot),
-        supportsDirectPortReverse: Boolean(upstreamRoot),
+        supportsArtifacts: false, supportsDeferredAppSelection: true, supportsDirectPortReverse: true,
         usesCloudWebDriverLease: true, holdsCloudDevice: false, forgetsEndedConnectionLease: true,
       },
       resolve({ flags, host }) {
@@ -128,11 +130,8 @@ export default function headunit(options = {}) {
       const held = new Set();
       const emulatorIds = new Set();
       const transports = new Map();
-      const upstream = upstreamRoot ? await loadUpstreamRuntime(upstreamRoot, host) : undefined;
+      const upstream = await loadUpstreamRuntime();
       const config = managedOptions(options, host);
-      if (config && !upstream) {
-        throw host.createError("UNSUPPORTED_OPERATION", `This agent-device installation cannot start the emulator pair. Tested with ${upstreamVersion}.`);
-      }
       let startingOrRunning = false;
       const legacyTouch = projectedTouchHelper(host.env.HEADUNIT_TOUCH_DEVICE_JAR, host.env.HEADUNIT_TOUCH_ROOT);
       const webDriver = {
@@ -188,8 +187,7 @@ export default function headunit(options = {}) {
           try {
             if (config) {
               preparation.enter("claiming the configured emulator pair");
-              releaseNames = await claimProjectionPair("avd:" + config.phoneAvd, "avd:" + config.receiverAvd,
-                { upstreamRoot, signal });
+              releaseNames = await claimProjectionPair("avd:" + config.phoneAvd, "avd:" + config.receiverAvd, { signal });
               preparation.enter("starting the emulators and connecting Android Auto");
               managed = await startManagedProjection(config, { signal, deadline: req?.deadline });
             }
@@ -202,7 +200,7 @@ export default function headunit(options = {}) {
             if (managed || host.env.HEADUNIT_FRIDA_SESSION) worker = sessionRpcClient(options, host, sessionEnv);
             const sessionCall = worker ?? call;
             const scene = await sessionCall({ op: "layout", serial: managed?.phone ?? requested,
-              ...(upstream && { pinTransports: true }),
+              pinTransports: true,
             }, signal);
             preparation?.enter("claiming the active emulator transports");
             if (!scene.serial || !scene.receiver || !scene.viewport || !scene.displays?.length ||
@@ -219,25 +217,22 @@ export default function headunit(options = {}) {
             members = selected;
             for (const serial of members) held.add(serial);
             deviceId = projectionId(...members);
-            if (upstream) {
-              if (scene.avds) {
-                const [phoneAvd, receiverAvd] = members.map((serial) => scene.avds[serial]);
-                if (managed && (phoneAvd !== config.phoneAvd || receiverAvd !== config.receiverAvd)) {
-                  throw new Error("The selected AVD names changed while starting Open Headunit.");
-                }
-                releaseNames ??= await claimProjectionPair("avd:" + phoneAvd, "avd:" + receiverAvd,
-                  { upstreamRoot, signal });
+            if (scene.avds) {
+              const [phoneAvd, receiverAvd] = members.map((serial) => scene.avds[serial]);
+              if (managed && (phoneAvd !== config.phoneAvd || receiverAvd !== config.receiverAvd)) {
+                throw new Error("The selected AVD names changed while starting Open Headunit.");
               }
-              release = await claimProjectionPair(scene.serial, scene.receiver, { upstreamRoot, signal });
+              releaseNames ??= await claimProjectionPair("avd:" + phoneAvd, "avd:" + receiverAvd, { signal });
             }
+            release = await claimProjectionPair(scene.serial, scene.receiver, { signal });
             const leaseId = lease?.leaseId;
-            if (upstream && !leaseId) throw new Error("Open Headunit did not receive a lease identity.");
-            const ports = upstream ? metroPorts(sessionCall, scene.serial, leaseId, {
+            if (!leaseId) throw new Error("Open Headunit did not receive a lease identity.");
+            const ports = metroPorts(sessionCall, scene.serial, leaseId, {
               transportId: scene.transports?.[scene.serial], assertHeld: release.assertHeld,
-            }) : undefined;
+            });
             const touch = managed ? managed.touch : legacyTouch;
             const controller = { ports, leaseId, call: sessionCall, managed, touch, releasing: false };
-            if (upstream && scene.emulators && scene.avds?.[scene.receiver] && scene.transports?.[scene.receiver]) {
+            if (scene.emulators && scene.avds?.[scene.receiver] && scene.transports?.[scene.receiver]) {
               controller.audioReceiver = {
                 avdName: scene.avds[scene.receiver],
                 async verify(signal) {
@@ -253,7 +248,7 @@ export default function headunit(options = {}) {
                 },
               };
             }
-            if (ports && scene.emulators && scene.transports && supportsPairLifecycle(scene.serial, scene.receiver)) {
+            if (scene.emulators && scene.transports && supportsPairLifecycle(scene.serial, scene.receiver)) {
               controller.lifecycle = createPairLifecycle({ phone: scene.serial, receiver: scene.receiver,
                 phoneAvd: config?.phoneAvd, leaseId, ports, transports: scene.transports,
                 beforeStop: managed && stopBackend,
@@ -269,11 +264,9 @@ export default function headunit(options = {}) {
             preparation?.enter("starting the projection driver");
             const driver = await startDriver(scene, sessionCall, touch, managed?.adopt);
             controller.updateLayout = driver.updateLayout;
-            if (upstream) {
-              controller.captureSnapshot = bindProjectedSnapshot(driver.readSnapshotSource, upstream);
-              controller.scrollDirection = bindProjectedScroll(driver.readScrollScene, driver.performScroll, upstream, host.createError);
-            }
-            if (ports) transports.set(deviceId, controller);
+            controller.captureSnapshot = bindProjectedSnapshot(driver.readSnapshotSource, upstream);
+            controller.scrollDirection = bindProjectedScroll(driver.readScrollScene, driver.performScroll, upstream, host.createError);
+            transports.set(deviceId, controller);
             if (scene.emulators === true) emulatorIds.add(deviceId);
             return {
               ...base, endpoint: driver.endpoint, headers: driver.headers,
@@ -286,15 +279,14 @@ export default function headunit(options = {}) {
                 controller.releasing = true;
                 controller.tearingDown = true;
                 try { await driver.cleanup(); }
-                finally { try { await ports?.cleanup(); } finally { await releasePair(); } }
+                finally { try { await ports.cleanup(); } finally { await releasePair(); } }
               },
             };
           } catch (error) { await releasePair(); throw error; }
           finally { preparation?.finish(); }
         },
       };
-      if (!upstream) return { webDriver };
-      const configured = configuredPair(config, { call, upstreamRoot, createError: host.createError, env: host.env });
+      const configured = configuredPair(config, { call, createError: host.createError, env: host.env });
       const result = await directRuntime(webDriver, host, upstream, call, emulatorIds, transports, configured);
       const leaseLifecycle = result.runtime.leaseLifecycle;
       result.runtime.leaseLifecycle = { ...leaseLifecycle, async release(lease, context) {

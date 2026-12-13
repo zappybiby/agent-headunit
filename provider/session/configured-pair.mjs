@@ -6,7 +6,7 @@ const operations = Object.freeze({ appState: available, ensureReady: available, 
 const serialPattern = /^emulator-[1-9]\d{3,4}$/;
 const transportPattern = /^[1-9]\d*$/;
 
-export function configuredPair(config, { call, upstreamRoot, createError, env }) {
+export function configuredPair(config, { call, createError, env }) {
   if (!config || !usesLocalAdb(env)) return;
   const { phoneAvd, receiverAvd } = config;
   const names = [phoneAvd, receiverAvd];
@@ -71,7 +71,7 @@ export function configuredPair(config, { call, upstreamRoot, createError, env })
         checkRequest();
         async function claim(targets) {
           try {
-            return await claimProjectionTargets(targets, { upstreamRoot, signal });
+            return await claimProjectionTargets(targets, { signal });
           } catch (error) {
             if (error?.details?.reason === "process_lock_timeout" && error.details.ownerLiveness === "live") {
               throw createError("DEVICE_IN_USE", "The configured Open Headunit pair is already claimed.", {

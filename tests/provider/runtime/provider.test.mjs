@@ -153,9 +153,14 @@ test("recording runs on the receiver and preserves the projection ownership on r
       },
     }),
     deviceIdentity,
-    deviceShellArgv: (tool, action, words) => {
-      assert.equal(tool, "adb");
-      return [action, ...words];
+    runAndroidShell: async (target, words, options) => {
+      assert.equal(target.id, "emulator-5554");
+      assert.equal(options.allowFailure, true);
+      assert.equal(options.signal.aborted, false);
+      const service = words[2];
+      assert.deepEqual(words, ["service", "check", service]);
+      checkedServices.push(service);
+      return { exitCode: 0, stdout: `Service ${service}: ${telephonyStatus}\r\n`, stderr: "" };
     },
   };
 
@@ -180,12 +185,6 @@ test("recording runs on the receiver and preserves the projection ownership on r
       assert.equal(target.kind, "emulator");
       assert.equal(options.allowFailure, true);
       assert.equal(signal.aborted, false);
-      if (args[0] === "shell") {
-        const service = args[3];
-        assert.deepEqual(args, ["shell", "service", "check", service]);
-        checkedServices.push(service);
-        return { exitCode: 0, stdout: `Service ${service}: ${telephonyStatus}\r\n`, stderr: "" };
-      }
       assert.deepEqual(args, ["emu", "geo", "fix", "-122", "37.5"]);
       return { exitCode: 0, stdout: consoleReply, stderr: "" };
     },
@@ -360,9 +359,10 @@ test("app settings resolve aliases on the projecting phone before changing an ex
         setSetting: async (input) => { changes.push({ serial: device.id, ...input }); },
       }),
     }),
-    readAndroidCurrentUserId: async (target) => {
+    runAndroidShell: async (target, words) => {
+      assert.deepEqual(words, ["am", "get-current-user"]);
       reads.push(["user", target.id]);
-      return user;
+      return { exitCode: 0, stdout: user === undefined ? "" : String(user) };
     },
     resolveAndroidApp: async (target, alias, options) => {
       reads.push(["resolve", target.id, alias, options]);
