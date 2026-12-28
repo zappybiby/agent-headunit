@@ -49,6 +49,6 @@
     "backend"
   ],
   "devDependencies": {
-    "agent-device": "0.22.16"
+    "agent-device": "0.22.21"
   }
 }
